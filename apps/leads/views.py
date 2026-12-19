@@ -1,0 +1,114 @@
+from django.shortcuts import get_object_or_404
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import status
+from rest_framework.request import Request
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.leads.models import Lead
+from apps.leads.serializers import (
+    LeadCreateSerializer,
+    LeadSerializer,
+    LeadUpdateSerializer,
+)
+from apps.leads.services import create_lead, update_lead
+from apps.organizations.permissions import (
+    IsOrganizationManagerOrAbove,
+    IsOrganizationMember,
+)
+
+ORG_HEADER = OpenApiParameter(
+    name="X-Organization-ID",
+    type=str,
+    location=OpenApiParameter.HEADER,
+    required=True,
+    description="Active tenant Organization UUID",
+)
+
+
+class LeadListCreateAPIView(APIView):
+    """List leads for the active organization or create a new lead."""
+
+    permission_classes = [IsOrganizationMember]
+
+    @extend_schema(
+        parameters=[
+            ORG_HEADER,
+            OpenApiParameter(name="status", type=str, required=False),
+            OpenApiParameter(name="source", type=str, required=False),
+        ],
+        responses={200: LeadSerializer(many=True)},
+    )
+    def get(self, request: Request) -> Response:
+        queryset = (
+            Lead.objects.select_related("assigned_to", "created_by")
+            .filter(organization=request.organization)
+        )
+
+        lead_status = request.query_params.get("status")
+        if lead_status:
+            queryset = queryset.filter(status=lead_status.upper())
+
+        source = request.query_params.get("source")
+        if source:
+            queryset = queryset.filter(source=source.upper())
+
+        serializer = LeadSerializer(queryset, many=True)
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        parameters=[ORG_HEADER],
+        request=LeadCreateSerializer,
+        responses={201: LeadSerializer},
+    )
+    def post(self, request: Request) -> Response:
+        serializer = LeadCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        lead = create_lead(
+            organization=request.organization,
+            created_by=request.user,
+            data=serializer.validated_data,
+        )
+        return Response(LeadSerializer(lead).data, status=status.HTTP_201_CREATED)
+
+
+class LeadDetailAPIView(APIView):
+    """Retrieve, update, or delete a single tenant-isolated lead."""
+
+    def get_permissions(self):
+        # Any active member can view/update leads; only MANAGER+ can delete
+        if self.request.method == "DELETE":
+            return [IsOrganizationManagerOrAbove()]
+        return [IsOrganizationMember()]
+
+    def _get_lead(self, request: Request, lead_id) -> Lead:
+        return get_object_or_404(
+            Lead.objects.select_related("assigned_to", "created_by"),
+            id=lead_id,
+            organization=request.organization,
+        )
+
+    @extend_schema(parameters=[ORG_HEADER], responses={200: LeadSerializer})
+    def get(self, request: Request, lead_id) -> Response:
+        lead = self._get_lead(request, lead_id)
+        return Response(LeadSerializer(lead).data, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        parameters=[ORG_HEADER],
+        request=LeadUpdateSerializer,
+        responses={200: LeadSerializer},
+    )
+    def patch(self, request: Request, lead_id) -> Response:
+        lead = self._get_lead(request, lead_id)
+        serializer = LeadUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+
+        lead = update_lead(lead=lead, data=serializer.validated_data)
+        return Response(LeadSerializer(lead).data, status=status.HTTP_200_OK)
+
+    @extend_schema(parameters=[ORG_HEADER], responses={204: None})
+    def delete(self, request: Request, lead_id) -> Response:
+        lead = self._get_lead(request, lead_id)
+        lead.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
