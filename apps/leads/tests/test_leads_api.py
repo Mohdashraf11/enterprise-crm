@@ -1,0 +1,140 @@
+import pytest
+from django.urls import reverse
+from rest_framework import status
+from rest_framework.test import APIClient
+
+from apps.accounts.models import User
+from apps.leads.models import Lead
+from apps.organizations.models import Organization, OrganizationMember
+
+
+@pytest.fixture
+def api_client() -> APIClient:
+    return APIClient()
+
+
+@pytest.fixture
+def tenant_setup(db):
+    """Creates two isolated organizations (A and B) with users and roles."""
+    org_a = Organization.objects.create(name="Company A", industry="Logistics")
+    org_b = Organization.objects.create(name="Company B", industry="Trading")
+
+    owner_a = User.objects.create_user(
+        email="owner_a@companya.com",
+        password="StrongPassword123!",
+        full_name="Owner A",
+    )
+    rep_a = User.objects.create_user(
+        email="rep_a@companya.com",
+        password="StrongPassword123!",
+        full_name="Sales Rep A",
+    )
+    owner_b = User.objects.create_user(
+        email="owner_b@companyb.com",
+        password="StrongPassword123!",
+        full_name="Owner B",
+    )
+
+    OrganizationMember.objects.create(
+        organization=org_a, user=owner_a, role=OrganizationMember.Role.OWNER
+    )
+    OrganizationMember.objects.create(
+        organization=org_a, user=rep_a, role=OrganizationMember.Role.SALES_REP
+    )
+    OrganizationMember.objects.create(
+        organization=org_b, user=owner_b, role=OrganizationMember.Role.OWNER
+    )
+
+    lead_a = Lead.objects.create(
+        organization=org_a,
+        first_name="Tariq",
+        last_name="Al Mansoori",
+        company_name="Desert Freight LLC",
+        estimated_value="45000.00",
+        created_by=owner_a,
+    )
+
+    return {
+        "org_a": org_a,
+        "org_b": org_b,
+        "owner_a": owner_a,
+        "rep_a": rep_a,
+        "owner_b": owner_b,
+        "lead_a": lead_a,
+    }
+
+
+def _headers(org: Organization) -> dict:
+    return {"HTTP_X_ORGANIZATION_ID": str(org.id)}
+
+
+@pytest.mark.django_db
+def test_member_can_list_own_organization_leads(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_a"])
+    url = reverse("leads:lead-list-create")
+
+    response = api_client.get(url, **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_200_OK
+    assert len(response.data) == 1
+    assert response.data[0]["first_name"] == "Tariq"
+
+
+@pytest.mark.django_db
+def test_cross_tenant_header_access_is_forbidden(api_client, tenant_setup):
+    """Owner B tries to pass Company A's X-Organization-ID header."""
+    api_client.force_authenticate(user=tenant_setup["owner_b"])
+    url = reverse("leads:lead-list-create")
+
+    response = api_client.get(url, **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+
+
+@pytest.mark.django_db
+def test_cross_tenant_lead_detail_returns_404(api_client, tenant_setup):
+    """Owner B uses their own valid org header but guesses Company A's lead ID."""
+    api_client.force_authenticate(user=tenant_setup["owner_b"])
+    url = reverse("leads:lead-detail", kwargs={"lead_id": tenant_setup["lead_a"].id})
+
+    response = api_client.get(url, **_headers(tenant_setup["org_b"]))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+``
+
+@pytest.mark.django_db
+def test_sales_rep_cannot_delete_lead(api_client, tenant_setup):
+    """SALES_REP is below MANAGER role, so DELETE must be denied."""
+    api_client.force_authenticate(user=tenant_setup["rep_a"])
+    url = reverse("leads:lead-detail", kwargs={"lead_id": tenant_setup["lead_a"].id})
+
+    response = api_client.delete(url, **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_403_FORBIDDEN
+    assert Lead.objects.filter(id=tenant_setup["lead_a"].id).exists()
+
+
+@pytest.mark.django_db
+def test_owner_can_delete_lead(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_a"])
+    url = reverse("leads:lead-detail", kwargs={"lead_id": tenant_setup["lead_a"].id})
+
+    response = api_client.delete(url, **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_204_NO_CONTENT
+    assert not Lead.objects.filter(id=tenant_setup["lead_a"].id).exists()
+
+
+@pytest.mark.django_db
+def test_cannot_assign_lead_to_user_from_another_org(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_a"])
+    url = reverse("leads:lead-list-create")
+
+    payload = {
+        "first_name": "Nadia",
+        "assigned_to_id": str(tenant_setup["owner_b"].id),
+    }
+    response = api_client.post(url, data=payload, format="json", **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "assigned_to" in response.data
