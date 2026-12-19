@@ -10,4 +10,6 @@ urlpatterns = [
     # API v1 Routes
     path("api/v1/auth/", include("apps.accounts.urls")),
     path("api/v1/leads/", include("apps.leads.urls")),
+    path("api/v1/contacts/", include("apps.contacts.urls")),
+    path("api/v1/deals/", include("apps.deals.urls")),
 ]

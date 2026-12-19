@@ -100,7 +100,7 @@ def test_cross_tenant_lead_detail_returns_404(api_client, tenant_setup):
     response = api_client.get(url, **_headers(tenant_setup["org_b"]))
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
-``
+
 
 @pytest.mark.django_db
 def test_sales_rep_cannot_delete_lead(api_client, tenant_setup):
