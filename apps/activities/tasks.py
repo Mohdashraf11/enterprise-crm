@@ -1,5 +1,5 @@
 import logging
-from celery import shared_task
+from celery import shared_task  # type: ignore[import-not-found]
 from django.utils import timezone
 
 from apps.activities.models import Activity
