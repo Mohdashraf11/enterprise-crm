@@ -27,6 +27,10 @@ class LeadSerializer(serializers.ModelSerializer):
             "assigned_to_email",
             "created_by",
             "created_by_email",
+            "ai_score",
+            "score_band",
+            "score_reason",
+            "scored_at",
             "created_at",
             "updated_at",
         ]

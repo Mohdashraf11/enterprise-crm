@@ -11,7 +11,7 @@ from apps.leads.serializers import (
     LeadSerializer,
     LeadUpdateSerializer,
 )
-from apps.leads.services import create_lead, update_lead
+from apps.leads.services import create_lead, update_lead, score_lead
 from apps.organizations.permissions import (
     IsOrganizationManagerOrAbove,
     IsOrganizationMember,
@@ -112,3 +112,18 @@ class LeadDetailAPIView(APIView):
         lead = self._get_lead(request, lead_id)
         lead.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+class LeadScoreAPIView(APIView):
+    """Trigger AI/deterministic lead scoring for a tenant-isolated lead."""
+
+    permission_classes = [IsOrganizationMember]
+
+    @extend_schema(parameters=[ORG_HEADER], responses={200: LeadSerializer})
+    def post(self, request: Request, lead_id) -> Response:
+        lead = get_object_or_404(
+            Lead.objects.select_related("assigned_to", "created_by"),
+            id=lead_id,
+            organization=request.organization,
+        )
+        scored_lead = score_lead(lead=lead, actor=request.user)
+        return Response(LeadSerializer(scored_lead).data, status=status.HTTP_200_OK)

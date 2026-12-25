@@ -172,3 +172,29 @@ def test_score_lead_updates_fields_and_creates_audit_log(tenant_setup):
         action="lead.scored",
         entity_id=lead.id,
     ).exists()
+
+@pytest.mark.django_db
+def test_score_lead_endpoint_updates_lead_and_returns_200(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_a"])
+    url = reverse("leads:lead-score", kwargs={"lead_id": tenant_setup["lead_a"].id})
+
+    response = api_client.post(url, **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data["ai_score"] is not None
+    assert 0 <= response.data["ai_score"] <= 100
+    assert response.data["score_band"] in {"COLD", "WARM", "HOT"}
+    assert response.data["scored_at"] is not None
+
+    tenant_setup["lead_a"].refresh_from_db()
+    assert tenant_setup["lead_a"].ai_score == response.data["ai_score"]
+
+
+@pytest.mark.django_db
+def test_cross_tenant_score_lead_returns_404(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_b"])
+    url = reverse("leads:lead-score", kwargs={"lead_id": tenant_setup["lead_a"].id})
+
+    response = api_client.post(url, **_headers(tenant_setup["org_b"]))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
