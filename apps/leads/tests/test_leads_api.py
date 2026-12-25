@@ -198,3 +198,43 @@ def test_cross_tenant_score_lead_returns_404(api_client, tenant_setup):
     response = api_client.post(url, **_headers(tenant_setup["org_b"]))
 
     assert response.status_code == status.HTTP_404_NOT_FOUND
+
+@pytest.mark.django_db
+def test_score_lead_uses_llm_when_valid(monkeypatch, tenant_setup):
+    from apps.leads import services
+
+    monkeypatch.setattr(
+        services,
+        "_try_llm_score",
+        lambda lead: (88, Lead.ScoreBand.HOT, "Strong enterprise fit"),
+    )
+
+    scored = score_lead(lead=tenant_setup["lead_a"], actor=tenant_setup["owner_a"])
+
+    assert scored.ai_score == 88
+    assert scored.score_band == Lead.ScoreBand.HOT
+    assert scored.score_reason == "Strong enterprise fit"
+    log = AuditLog.objects.filter(
+        organization=tenant_setup["org_a"],
+        action="lead.scored",
+        entity_id=tenant_setup["lead_a"].id,
+    ).latest("created_at")
+    assert log.metadata["scoring_mode"] == "llm"
+
+
+@pytest.mark.django_db
+def test_score_lead_falls_back_to_heuristic_on_invalid_llm(monkeypatch, tenant_setup):
+    from apps.leads import services
+
+    monkeypatch.setattr(services, "_try_llm_score", lambda lead: None)
+
+    scored = score_lead(lead=tenant_setup["lead_a"], actor=tenant_setup["owner_a"])
+
+    assert scored.ai_score is not None
+    assert 0 <= scored.ai_score <= 100
+    log = AuditLog.objects.filter(
+        organization=tenant_setup["org_a"],
+        action="lead.scored",
+        entity_id=tenant_setup["lead_a"].id,
+    ).latest("created_at")
+    assert log.metadata["scoring_mode"] == "heuristic"

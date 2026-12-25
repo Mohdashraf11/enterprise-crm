@@ -1,3 +1,8 @@
+import json
+import os
+from urllib import request as urllib_request
+from urllib.error import URLError
+
 from decimal import Decimal
 
 from django.db import transaction
@@ -99,10 +104,11 @@ def _compute_heuristic_score(lead: Lead) -> tuple[int, str]:
         reasons.append("website source (+10)")
 
     if lead.estimated_value is not None:
-        if lead.estimated_value >= Decimal("50000"):
+        estimated_value = Decimal(str(lead.estimated_value))
+        if estimated_value >= Decimal("50000"):
             score += 20
             reasons.append("high estimated value (+20)")
-        elif lead.estimated_value >= Decimal("10000"):
+        elif estimated_value >= Decimal("10000"):
             score += 10
             reasons.append("moderate estimated value (+10)")
 
@@ -116,9 +122,15 @@ def _compute_heuristic_score(lead: Lead) -> tuple[int, str]:
 
 @transaction.atomic
 def score_lead(*, lead: Lead, actor=None) -> Lead:
-    """Scores a Lead using deterministic rules and records an audit event."""
-    score, reason = _compute_heuristic_score(lead)
-    band = _score_band_for(score)
+    """Scores a Lead using guarded LLM output with deterministic fallback."""
+    llm_result = _try_llm_score(lead)
+    if llm_result is not None:
+        score, band, reason = llm_result
+        mode = "llm"
+    else:
+        score, reason = _compute_heuristic_score(lead)
+        band = _score_band_for(score)
+        mode = "heuristic"
 
     lead.ai_score = score
     lead.score_band = band
@@ -138,6 +150,67 @@ def score_lead(*, lead: Lead, actor=None) -> Lead:
             "ai_score": score,
             "score_band": band,
             "reason": reason,
+            "scoring_mode": mode,
         },
     )
     return lead
+
+def _try_llm_score(lead: Lead) -> tuple[int, str, str] | None:
+    """Optional structured LLM scoring hook; returns (score, band, reason) or None."""
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    model = os.getenv("LEAD_SCORING_MODEL", "gpt-4o-mini").strip()
+    prompt = {
+        "first_name": lead.first_name,
+        "last_name": lead.last_name,
+        "company_name": lead.company_name,
+        "status": lead.status,
+        "source": lead.source,
+        "estimated_value": str(lead.estimated_value) if lead.estimated_value is not None else None,
+        "notes": lead.notes[:500],
+    }
+
+    payload = {
+        "model": model,
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Score this B2B CRM lead from 0 to 100. "
+                    'Return JSON with keys: "score" (int 0..100), '
+                    '"band" ("COLD"|"WARM"|"HOT"), and "reason" (short string).'
+                ),
+            },
+            {"role": "user", "content": json.dumps(prompt)},
+        ],
+    }
+
+    req = urllib_request.Request(
+        url="https://api.openai.com/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib_request.urlopen(req, timeout=8) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        content = body["choices"][0]["message"]["content"]
+        parsed = json.loads(content)
+
+        raw_score = int(parsed["score"])
+        score = max(0, min(100, raw_score))
+        band = str(parsed.get("band", "")).upper()
+        if band not in Lead.ScoreBand.values:
+            band = _score_band_for(score)
+        reason = str(parsed.get("reason") or "LLM structured score").strip()
+        return score, band, reason
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError, URLError, TimeoutError):
+        return None
