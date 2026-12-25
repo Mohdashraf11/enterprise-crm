@@ -1,6 +1,11 @@
+from decimal import Decimal
+
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.exceptions import ValidationError
+
 from apps.accounts.models import User
+from apps.audit.services import log_audit_event
 from apps.leads.models import Lead
 from apps.organizations.models import Organization, OrganizationMember
 
@@ -60,4 +65,79 @@ def update_lead(
         setattr(lead, field, value)
 
     lead.save()
+    return lead
+
+
+def _score_band_for(score: int) -> str:
+    if score >= 75:
+        return Lead.ScoreBand.HOT
+    if score >= 45:
+        return Lead.ScoreBand.WARM
+    return Lead.ScoreBand.COLD
+
+
+def _compute_heuristic_score(lead: Lead) -> tuple[int, str]:
+    score = 20
+    reasons: list[str] = []
+
+    status_bonus = {
+        Lead.Status.QUALIFIED: 35,
+        Lead.Status.CONTACTED: 20,
+        Lead.Status.CONVERTED: 40,
+        Lead.Status.NEW: 10,
+        Lead.Status.LOST: -30,
+    }
+    bonus = status_bonus.get(lead.status, 0)
+    score += bonus
+    reasons.append(f"status={lead.status} ({bonus:+d})")
+
+    if lead.source == Lead.Source.REFERRAL:
+        score += 15
+        reasons.append("referral source (+15)")
+    elif lead.source == Lead.Source.WEBSITE:
+        score += 10
+        reasons.append("website source (+10)")
+
+    if lead.estimated_value is not None:
+        if lead.estimated_value >= Decimal("50000"):
+            score += 20
+            reasons.append("high estimated value (+20)")
+        elif lead.estimated_value >= Decimal("10000"):
+            score += 10
+            reasons.append("moderate estimated value (+10)")
+
+    if lead.email and lead.company_name:
+        score += 5
+        reasons.append("contact + company info (+5)")
+
+    clamped = max(0, min(100, score))
+    return clamped, "; ".join(reasons)
+
+
+@transaction.atomic
+def score_lead(*, lead: Lead, actor=None) -> Lead:
+    """Scores a Lead using deterministic rules and records an audit event."""
+    score, reason = _compute_heuristic_score(lead)
+    band = _score_band_for(score)
+
+    lead.ai_score = score
+    lead.score_band = band
+    lead.score_reason = reason
+    lead.scored_at = timezone.now()
+    lead.save(
+        update_fields=["ai_score", "score_band", "score_reason", "scored_at", "updated_at"]
+    )
+
+    log_audit_event(
+        organization=lead.organization,
+        actor=actor,
+        action="lead.scored",
+        entity_type="lead",
+        entity_id=lead.id,
+        metadata={
+            "ai_score": score,
+            "score_band": band,
+            "reason": reason,
+        },
+    )
     return lead

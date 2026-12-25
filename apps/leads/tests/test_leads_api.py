@@ -7,6 +7,11 @@ from apps.accounts.models import User
 from apps.leads.models import Lead
 from apps.organizations.models import Organization, OrganizationMember
 
+from decimal import Decimal
+
+from apps.audit.models import AuditLog
+from apps.leads.services import score_lead
+
 
 @pytest.fixture
 def api_client() -> APIClient:
@@ -138,3 +143,32 @@ def test_cannot_assign_lead_to_user_from_another_org(api_client, tenant_setup):
 
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert "assigned_to" in response.data
+
+@pytest.mark.django_db
+def test_score_lead_updates_fields_and_creates_audit_log(tenant_setup):
+    org = tenant_setup["org_a"]
+    actor = tenant_setup["owner_a"]
+
+    lead = Lead.objects.create(
+        organization=org,
+        first_name="Tariq",
+        last_name="Al Mansoor",
+        email="tariq@example.ae",
+        company_name="Gulf Supply",
+        status=Lead.Status.QUALIFIED,
+        source=Lead.Source.REFERRAL,
+        estimated_value=Decimal("60000.00"),
+        created_by=actor,
+    )
+
+    scored = score_lead(lead=lead, actor=actor)
+
+    assert scored.ai_score is not None
+    assert 0 <= scored.ai_score <= 100
+    assert scored.score_band == Lead.ScoreBand.HOT
+    assert scored.scored_at is not None
+    assert AuditLog.objects.filter(
+        organization=org,
+        action="lead.scored",
+        entity_id=lead.id,
+    ).exists()

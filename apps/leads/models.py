@@ -71,6 +71,21 @@ class Lead(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    class ScoreBand(models.TextChoices):
+        COLD = "COLD", "Cold"
+        WARM = "WARM", "Warm"
+        HOT = "HOT", "Hot"
+
+    ai_score = models.PositiveSmallIntegerField(null=True, blank=True)
+    score_band = models.CharField(
+        max_length=10,
+        choices=ScoreBand.choices,
+        blank=True,
+        default="",
+    )
+    score_reason = models.TextField(blank=True, default="")
+    scored_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         db_table = "leads"
         ordering = ["-created_at"]
