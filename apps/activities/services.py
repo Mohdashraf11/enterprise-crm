@@ -11,6 +11,7 @@ from apps.organizations.models import Organization, OrganizationMember
 
 from apps.activities.models import Activity
 from apps.activities.tasks import send_activity_reminder
+from apps.audit.services import log_audit_event
 
 
 def _validate_org_member(organization: Organization, user_id, field_name: str) -> User | None:
@@ -108,5 +109,34 @@ def update_activity(*, activity: Activity, data: dict) -> Activity:
     for field, value in data.items():
         setattr(activity, field, value)
 
+    before = {
+        "assigned_to_id": activity.assigned_to_id,
+        "is_completed": activity.is_completed,
+        "due_at": activity.due_at.isoformat() if activity.due_at else None,
+        "subject": activity.subject,
+    }    
+
     activity.save()
+
+    after = {
+        "assigned_to_id": activity.assigned_to_id,
+        "is_completed": activity.is_completed,
+        "due_at": activity.due_at.isoformat() if activity.due_at else None,
+        "subject": activity.subject,
+    }
+    changes = {
+        field: {"from": before[field], "to": after[field]}
+        for field in before
+        if before[field] != after[field]
+    }
+    if changes:
+        log_audit_event(
+            organization=org,
+            actor=getattr(activity, "updated_by", None) or activity.created_by,
+            action="activity.updated",
+            entity_type="activity",
+            entity_id=activity.id,
+            metadata={"changes": changes},
+        )
+
     return activity

@@ -5,6 +5,9 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from django.db import transaction
+from apps.audit.services import log_audit_event
+
 from apps.activities.models import Activity
 from apps.activities.serializers import (
     ActivityCreateSerializer,
@@ -109,5 +112,17 @@ class ActivityDetailAPIView(APIView):
     @extend_schema(parameters=[ORG_HEADER], responses={204: None})
     def delete(self, request: Request, activity_id) -> Response:
         activity = self._get_activity(request, activity_id)
-        activity.delete()
+        with transaction.atomic():
+            log_audit_event(
+                organization=request.organization,
+                actor=request.user,
+                action="activity.deleted",
+                entity_type="activity",
+                entity_id=activity.id,
+                metadata={
+                    "activity_type": activity.activity_type,
+                    "subject": activity.subject,
+                },
+            )
+            activity.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
