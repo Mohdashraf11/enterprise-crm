@@ -9,6 +9,9 @@ from apps.deals.models import Deal
 from apps.leads.models import Lead
 from apps.organizations.models import Organization, OrganizationMember
 
+from apps.activities.models import Activity
+from apps.activities.tasks import send_activity_reminder
+
 
 def _validate_org_member(organization: Organization, user_id, field_name: str) -> User | None:
     if not user_id:
@@ -55,7 +58,7 @@ def create_activity(
     is_completed = data.get("is_completed", False)
     completed_at = timezone.now() if is_completed else None
 
-    return Activity.objects.create(
+    activity =  Activity.objects.create(
         organization=organization,
         created_by=created_by,
         assigned_to=assigned_to,
@@ -65,7 +68,14 @@ def create_activity(
         completed_at=completed_at,
         **data,
     )
+    _schedule_activity_reminder(activity)
+    return activity
 
+def _schedule_activity_reminder(activity: Activity) -> None:
+    if activity.is_completed:
+        return
+    activity_id = str(activity.id)
+    transaction.on_commit(lambda: send_activity_reminder.delay(activity_id))
 
 @transaction.atomic
 def update_activity(*, activity: Activity, data: dict) -> Activity:
