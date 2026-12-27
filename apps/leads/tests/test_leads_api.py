@@ -352,3 +352,41 @@ def test_lead_follow_up_uses_llm_when_valid(monkeypatch, api_client, tenant_setu
     assert response.status_code == status.HTTP_200_OK
     assert response.data["suggestion_mode"] == "llm"
     assert response.data["subject"] == "Enterprise rollout next steps"
+
+@pytest.mark.django_db
+def test_lead_patch_creates_audit_log_with_changed_fields(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_a"])
+    lead = tenant_setup["lead_a"]
+    url = reverse("leads:lead-detail", kwargs={"lead_id": lead.id})
+
+    response = api_client.patch(
+        url,
+        data={"status": "QUALIFIED", "notes": "Updated budget"},
+        format="json",
+        **_headers(tenant_setup["org_a"]),
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    log = AuditLog.objects.filter(
+        organization=tenant_setup["org_a"],
+        action="lead.updated",
+        entity_id=lead.id,
+    ).latest("created_at")
+    assert set(log.metadata["fields"]) == {"status", "notes"}
+
+
+@pytest.mark.django_db
+def test_lead_delete_creates_audit_log(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_a"])
+    lead = tenant_setup["lead_a"]
+    lead_id = lead.id
+    url = reverse("leads:lead-detail", kwargs={"lead_id": lead_id})
+
+    response = api_client.delete(url, **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_204_NO_CONTENT
+    assert AuditLog.objects.filter(
+        organization=tenant_setup["org_a"],
+        action="lead.deleted",
+        entity_id=lead_id,
+    ).exists()
