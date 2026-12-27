@@ -60,16 +60,34 @@ def update_lead(
     *,
     lead: Lead,
     data: dict,
+    actor=None,
 ) -> Lead:
     """Updates an existing Lead while enforcing tenant-safe assignee validation."""
+    changed_fields: list[str] = []
+
     if "assigned_to_id" in data:
         assigned_to_id = data.pop("assigned_to_id")
-        lead.assigned_to = _validate_assignee(lead.organization, assigned_to_id)
+        new_assignee = _validate_assignee(lead.organization, assigned_to_id)
+        if lead.assigned_to_id != (new_assignee.id if new_assignee else None):
+            lead.assigned_to = new_assignee
+            changed_fields.append("assigned_to")
 
     for field, value in data.items():
-        setattr(lead, field, value)
+        if getattr(lead, field) != value:
+            setattr(lead, field, value)
+            changed_fields.append(field)
 
     lead.save()
+
+    if changed_fields:
+        log_audit_event(
+            organization=lead.organization,
+            actor=actor,
+            action="lead.updated",
+            entity_type="lead",
+            entity_id=lead.id,
+            metadata={"fields": changed_fields},
+        )
     return lead
 
 

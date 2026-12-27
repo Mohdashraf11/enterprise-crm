@@ -5,15 +5,22 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.audit.services import log_audit_event
 from apps.leads.models import Lead
 from apps.leads.serializers import (
     LeadCreateSerializer,
+    LeadFollowUpSerializer,
     LeadSerializer,
     LeadSummarySerializer,
     LeadUpdateSerializer,
-    LeadFollowUpSerializer,
 )
-from apps.leads.services import create_lead, update_lead, score_lead, summarize_lead, suggest_lead_follow_up
+from apps.leads.services import (
+    create_lead,
+    score_lead,
+    suggest_lead_follow_up,
+    summarize_lead,
+    update_lead,
+)
 from apps.organizations.permissions import (
     IsOrganizationManagerOrAbove,
     IsOrganizationMember,
@@ -42,9 +49,8 @@ class LeadListCreateAPIView(APIView):
         responses={200: LeadSerializer(many=True)},
     )
     def get(self, request: Request) -> Response:
-        queryset = (
-            Lead.objects.select_related("assigned_to", "created_by")
-            .filter(organization=request.organization)
+        queryset = Lead.objects.select_related("assigned_to", "created_by").filter(
+            organization=request.organization
         )
 
         lead_status = request.query_params.get("status")
@@ -79,7 +85,6 @@ class LeadDetailAPIView(APIView):
     """Retrieve, update, or delete a single tenant-isolated lead."""
 
     def get_permissions(self):
-        # Any active member can view/update leads; only MANAGER+ can delete
         if self.request.method == "DELETE":
             return [IsOrganizationManagerOrAbove()]
         return [IsOrganizationMember()]
@@ -106,14 +111,25 @@ class LeadDetailAPIView(APIView):
         serializer = LeadUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
 
-        lead = update_lead(lead=lead, data=serializer.validated_data)
+        lead = update_lead(lead=lead, data=serializer.validated_data, actor=request.user)
         return Response(LeadSerializer(lead).data, status=status.HTTP_200_OK)
 
     @extend_schema(parameters=[ORG_HEADER], responses={204: None})
     def delete(self, request: Request, lead_id) -> Response:
         lead = self._get_lead(request, lead_id)
+        lead_id_val = lead.id
+        org = request.organization
         lead.delete()
+        log_audit_event(
+            organization=org,
+            actor=request.user,
+            action="lead.deleted",
+            entity_type="lead",
+            entity_id=lead_id_val,
+            metadata={},
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class LeadScoreAPIView(APIView):
     """Trigger AI/deterministic lead scoring for a tenant-isolated lead."""
@@ -130,6 +146,7 @@ class LeadScoreAPIView(APIView):
         scored_lead = score_lead(lead=lead, actor=request.user)
         return Response(LeadSerializer(scored_lead).data, status=status.HTTP_200_OK)
 
+
 class LeadSummaryAPIView(APIView):
     """Generate an AI/deterministic summary for a tenant-isolated lead."""
 
@@ -144,6 +161,7 @@ class LeadSummaryAPIView(APIView):
         )
         payload = summarize_lead(lead=lead, actor=request.user)
         return Response(LeadSummarySerializer(payload).data, status=status.HTTP_200_OK)
+
 
 class LeadFollowUpAPIView(APIView):
     """Generate an AI/deterministic follow-up suggestion for a tenant-isolated lead."""
