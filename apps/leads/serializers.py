@@ -58,3 +58,10 @@ class LeadCreateSerializer(serializers.Serializer):
 
 class LeadUpdateSerializer(LeadCreateSerializer):
     first_name = serializers.CharField(max_length=120, required=False)
+
+class LeadSummarySerializer(serializers.Serializer):
+    lead_id = serializers.UUIDField(read_only=True)
+    summary_mode = serializers.ChoiceField(choices=["llm", "heuristic"], read_only=True)
+    summary = serializers.CharField(read_only=True)
+    key_points = serializers.ListField(child=serializers.CharField(), read_only=True)
+    recommended_next_action = serializers.CharField(read_only=True)

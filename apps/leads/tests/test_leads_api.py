@@ -238,3 +238,58 @@ def test_score_lead_falls_back_to_heuristic_on_invalid_llm(monkeypatch, tenant_s
         entity_id=tenant_setup["lead_a"].id,
     ).latest("created_at")
     assert log.metadata["scoring_mode"] == "heuristic"
+
+@pytest.mark.django_db
+def test_lead_summary_endpoint_returns_heuristic_and_audit_log(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_a"])
+    url = reverse("leads:lead-summary", kwargs={"lead_id": tenant_setup["lead_a"].id})
+
+    response = api_client.post(url, **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data["lead_id"] == str(tenant_setup["lead_a"].id)
+    assert response.data["summary_mode"] == "heuristic"
+    assert response.data["summary"]
+    assert isinstance(response.data["key_points"], list)
+    assert response.data["recommended_next_action"]
+
+    log = AuditLog.objects.filter(
+        organization=tenant_setup["org_a"],
+        action="lead.summary_generated",
+        entity_id=tenant_setup["lead_a"].id,
+    ).latest("created_at")
+    assert log.metadata["summary_mode"] == "heuristic"
+
+
+@pytest.mark.django_db
+def test_cross_tenant_lead_summary_returns_404(api_client, tenant_setup):
+    api_client.force_authenticate(user=tenant_setup["owner_b"])
+    url = reverse("leads:lead-summary", kwargs={"lead_id": tenant_setup["lead_a"].id})
+
+    response = api_client.post(url, **_headers(tenant_setup["org_b"]))
+
+    assert response.status_code == status.HTTP_404_NOT_FOUND
+
+
+@pytest.mark.django_db
+def test_lead_summary_uses_llm_when_valid(monkeypatch, api_client, tenant_setup):
+    from apps.leads import services
+
+    monkeypatch.setattr(
+        services,
+        "_try_llm_summary",
+        lambda lead: {
+            "summary": "High-intent enterprise lead.",
+            "key_points": ["Qualified stage", "Strong budget"],
+            "recommended_next_action": "Schedule technical discovery call.",
+        },
+    )
+
+    api_client.force_authenticate(user=tenant_setup["owner_a"])
+    url = reverse("leads:lead-summary", kwargs={"lead_id": tenant_setup["lead_a"].id})
+
+    response = api_client.post(url, **_headers(tenant_setup["org_a"]))
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data["summary_mode"] == "llm"
+    assert response.data["summary"] == "High-intent enterprise lead."

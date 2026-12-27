@@ -214,3 +214,134 @@ def _try_llm_score(lead: Lead) -> tuple[int, str, str] | None:
         return score, band, reason
     except (KeyError, ValueError, TypeError, json.JSONDecodeError, URLError, TimeoutError):
         return None
+
+def _build_heuristic_summary(lead: Lead) -> dict:
+    full_name = f"{lead.first_name} {lead.last_name}".strip() or "Unnamed Lead"
+    company = lead.company_name or "an unspecified company"
+    value_part = (
+        f"estimated value of {Decimal(str(lead.estimated_value)):.2f}"
+        if lead.estimated_value is not None
+        else "no estimated value yet"
+    )
+    score_part = (
+        f"current score {lead.ai_score} ({lead.score_band})"
+        if lead.ai_score is not None
+        else "not yet scored"
+    )
+
+    summary = (
+        f"{full_name} at {company} is in status {lead.status} (source: {lead.source}), "
+        f"with {value_part} and {score_part}."
+    )
+    next_action = (
+        "Follow up with a tailored proposal and confirm decision timeline."
+        if lead.status in {Lead.Status.QUALIFIED, Lead.Status.CONTACTED}
+        else "Send an intro outreach and verify budget/requirements."
+    )
+    return {
+        "summary": summary,
+        "key_points": [
+            f"Status: {lead.status}",
+            f"Source: {lead.source}",
+            f"Estimated value: {value_part}",
+        ],
+        "recommended_next_action": next_action,
+    }
+
+
+def _try_llm_summary(lead: Lead) -> dict | None:
+    """Optional structured LLM summary hook; returns dict or None."""
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    model = os.getenv("LEAD_SUMMARY_MODEL", os.getenv("LEAD_SCORING_MODEL", "gpt-4o-mini")).strip()
+    context = {
+        "name": f"{lead.first_name} {lead.last_name}".strip(),
+        "company_name": lead.company_name,
+        "status": lead.status,
+        "source": lead.source,
+        "estimated_value": str(lead.estimated_value) if lead.estimated_value is not None else None,
+        "ai_score": lead.ai_score,
+        "score_band": lead.score_band,
+        "notes": (lead.notes or "")[:500],
+    }
+
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Summarize this CRM lead concisely for a sales rep. "
+                    'Return JSON with keys: "summary" (string), '
+                    '"key_points" (list of up to 3 short strings), '
+                    'and "recommended_next_action" (string).'
+                ),
+            },
+            {"role": "user", "content": json.dumps(context)},
+        ],
+    }
+
+    req = urllib_request.Request(
+        url="https://api.openai.com/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib_request.urlopen(req, timeout=8) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        parsed = json.loads(body["choices"][0]["message"]["content"])
+
+        summary = str(parsed.get("summary", "")).strip()
+        next_action = str(parsed.get("recommended_next_action", "")).strip()
+        raw_points = parsed.get("key_points")
+        if not summary or not next_action or not isinstance(raw_points, list):
+            return None
+
+        key_points = [str(item).strip() for item in raw_points[:3] if str(item).strip()]
+        return {
+            "summary": summary,
+            "key_points": key_points,
+            "recommended_next_action": next_action,
+        }
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError, URLError, TimeoutError):
+        return None
+
+
+@transaction.atomic
+def summarize_lead(*, lead: Lead, actor=None) -> dict:
+    """Generate a tenant-safe lead summary using guarded LLM + deterministic fallback."""
+    llm_result = _try_llm_summary(lead)
+    if llm_result is not None:
+        result = llm_result
+        mode = "llm"
+    else:
+        result = _build_heuristic_summary(lead)
+        mode = "heuristic"
+
+    log_audit_event(
+        organization=lead.organization,
+        actor=actor,
+        action="lead.summary_generated",
+        entity_type="lead",
+        entity_id=lead.id,
+        metadata={
+            "summary_mode": mode,
+            "ai_score": lead.ai_score,
+            "score_band": lead.score_band,
+        },
+    )
+
+    return {
+        "lead_id": lead.id,
+        "summary_mode": mode,
+        **result,
+    }
