@@ -1,12 +1,11 @@
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
-from django.db import transaction
-from apps.audit.services import log_audit_event
 
 from apps.activities.models import Activity
 from apps.activities.serializers import (
@@ -15,6 +14,7 @@ from apps.activities.serializers import (
     ActivityUpdateSerializer,
 )
 from apps.activities.services import create_activity, update_activity
+from apps.audit.services import log_audit_event
 from apps.organizations.permissions import (
     IsOrganizationManagerOrAbove,
     IsOrganizationMember,
@@ -47,11 +47,24 @@ class ActivityListCreateAPIView(APIView):
 
         activity_type = request.query_params.get("activity_type")
         if activity_type:
-            queryset = queryset.filter(activity_type=activity_type.upper())
+            normalized_type = activity_type.upper()
+            if normalized_type not in Activity.ActivityType.values:
+                raise ValidationError(
+                    {"activity_type": f"Invalid activity_type '{activity_type}'."}
+                )
+            queryset = queryset.filter(activity_type=normalized_type)
 
         is_completed = request.query_params.get("is_completed")
         if is_completed is not None:
-            queryset = queryset.filter(is_completed=is_completed.lower() == "true")
+            normalized_flag = is_completed.lower()
+            if normalized_flag in {"true", "1"}:
+                queryset = queryset.filter(is_completed=True)
+            elif normalized_flag in {"false", "0"}:
+                queryset = queryset.filter(is_completed=False)
+            else:
+                raise ValidationError(
+                    {"is_completed": "Must be a boolean (true or false)."}
+                )
 
         return Response(
             ActivitySerializer(queryset, many=True).data,
@@ -106,7 +119,11 @@ class ActivityDetailAPIView(APIView):
         serializer = ActivityUpdateSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
 
-        activity = update_activity(activity=activity, data=serializer.validated_data)
+        activity = update_activity(
+            activity=activity,
+            data=serializer.validated_data,
+            actor=request.user,
+        )
         return Response(ActivitySerializer(activity).data, status=status.HTTP_200_OK)
 
     @extend_schema(parameters=[ORG_HEADER], responses={204: None})

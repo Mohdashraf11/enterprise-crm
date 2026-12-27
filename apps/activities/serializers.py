@@ -1,4 +1,5 @@
 from rest_framework import serializers
+
 from apps.activities.models import Activity
 
 
@@ -49,6 +50,29 @@ class ActivityCreateSerializer(serializers.Serializer):
     deal_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     assigned_to_id = serializers.UUIDField(required=False, allow_null=True, default=None)
 
+    def validate_subject(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("Subject cannot be blank.")
+        return cleaned
 
-class ActivityUpdateSerializer(ActivityCreateSerializer):
+
+class ActivityUpdateSerializer(serializers.Serializer):
+    activity_type = serializers.ChoiceField(
+        choices=Activity.ActivityType.choices,
+        required=False,
+    )
     subject = serializers.CharField(max_length=255, required=False)
+    description = serializers.CharField(required=False, allow_blank=True)
+    due_at = serializers.DateTimeField(required=False, allow_null=True)
+    is_completed = serializers.BooleanField(required=False)
+    lead_id = serializers.UUIDField(required=False, allow_null=True)
+    contact_id = serializers.UUIDField(required=False, allow_null=True)
+    deal_id = serializers.UUIDField(required=False, allow_null=True)
+    assigned_to_id = serializers.UUIDField(required=False, allow_null=True)
+
+    def validate_subject(self, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise serializers.ValidationError("Subject cannot be blank.")
+        return cleaned
