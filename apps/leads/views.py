@@ -11,8 +11,9 @@ from apps.leads.serializers import (
     LeadSerializer,
     LeadSummarySerializer,
     LeadUpdateSerializer,
+    LeadFollowUpSerializer,
 )
-from apps.leads.services import create_lead, update_lead, score_lead, summarize_lead
+from apps.leads.services import create_lead, update_lead, score_lead, summarize_lead, suggest_lead_follow_up
 from apps.organizations.permissions import (
     IsOrganizationManagerOrAbove,
     IsOrganizationMember,
@@ -143,3 +144,18 @@ class LeadSummaryAPIView(APIView):
         )
         payload = summarize_lead(lead=lead, actor=request.user)
         return Response(LeadSummarySerializer(payload).data, status=status.HTTP_200_OK)
+
+class LeadFollowUpAPIView(APIView):
+    """Generate an AI/deterministic follow-up suggestion for a tenant-isolated lead."""
+
+    permission_classes = [IsOrganizationMember]
+
+    @extend_schema(parameters=[ORG_HEADER], responses={200: LeadFollowUpSerializer})
+    def post(self, request: Request, lead_id) -> Response:
+        lead = get_object_or_404(
+            Lead.objects.select_related("assigned_to", "created_by"),
+            id=lead_id,
+            organization=request.organization,
+        )
+        payload = suggest_lead_follow_up(lead=lead, actor=request.user)
+        return Response(LeadFollowUpSerializer(payload).data, status=status.HTTP_200_OK)

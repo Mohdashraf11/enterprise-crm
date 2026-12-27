@@ -65,3 +65,12 @@ class LeadSummarySerializer(serializers.Serializer):
     summary = serializers.CharField(read_only=True)
     key_points = serializers.ListField(child=serializers.CharField(), read_only=True)
     recommended_next_action = serializers.CharField(read_only=True)
+
+class LeadFollowUpSerializer(serializers.Serializer):
+    lead_id = serializers.UUIDField(read_only=True)
+    suggestion_mode = serializers.ChoiceField(choices=["llm", "heuristic"], read_only=True)
+    channel = serializers.ChoiceField(choices=["EMAIL", "CALL", "LINKEDIN"], read_only=True)
+    suggested_timing = serializers.CharField(read_only=True)
+    subject = serializers.CharField(read_only=True)
+    draft_message = serializers.CharField(read_only=True)
+    rationale = serializers.CharField(read_only=True)

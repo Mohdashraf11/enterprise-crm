@@ -345,3 +345,146 @@ def summarize_lead(*, lead: Lead, actor=None) -> dict:
         "summary_mode": mode,
         **result,
     }
+
+def _build_heuristic_follow_up(lead: Lead) -> dict:
+    full_name = f"{lead.first_name} {lead.last_name}".strip() or "there"
+    company = lead.company_name or "your team"
+
+    if lead.status == Lead.Status.QUALIFIED:
+        channel = "EMAIL"
+        timing = "within 24 hours"
+        subject = f"Next steps for {company}"
+        draft = (
+            f"Hi {full_name}, following up on our qualification chat—happy to share a concise "
+            f"proposal and lock in a short scoping call this week."
+        )
+        rationale = "Lead is qualified; prioritize proposal and timeline confirmation."
+    elif lead.status == Lead.Status.CONTACTED:
+        channel = "CALL"
+        timing = "within 48 hours"
+        subject = f"Quick check-in with {company}"
+        draft = (
+            f"Hi {full_name}, checking in after my last note to see if you had any questions "
+            f"on requirements or stakeholders."
+        )
+        rationale = "Prior outreach occurred; a short call usually unblocks replies."
+    else:
+        channel = "EMAIL"
+        timing = "today"
+        subject = f"Intro & relevant case study for {company}"
+        draft = (
+            f"Hi {full_name}, noticed your work at {company} and wanted to share a quick note "
+            f"on how we help similar teams streamline operations."
+        )
+        rationale = "Early-stage lead; start with low-friction outreach and discovery."
+
+    return {
+        "channel": channel,
+        "suggested_timing": timing,
+        "subject": subject,
+        "draft_message": draft,
+        "rationale": rationale,
+    }
+
+
+def _try_llm_follow_up(lead: Lead) -> dict | None:
+    """Optional structured LLM follow-up hook; returns dict or None."""
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        return None
+
+    model = os.getenv("LEAD_FOLLOWUP_MODEL", os.getenv("LEAD_SCORING_MODEL", "gpt-4o-mini")).strip()
+    context = {
+        "name": f"{lead.first_name} {lead.last_name}".strip(),
+        "company_name": lead.company_name,
+        "status": lead.status,
+        "source": lead.source,
+        "estimated_value": str(lead.estimated_value) if lead.estimated_value is not None else None,
+        "ai_score": lead.ai_score,
+        "score_band": lead.score_band,
+        "notes": (lead.notes or "")[:500],
+    }
+
+    payload = {
+        "model": model,
+        "temperature": 0.3,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Suggest the next sales follow-up for this CRM lead. "
+                    'Return JSON with keys: "channel" ("EMAIL"|"CALL"|"LINKEDIN"), '
+                    '"suggested_timing" (short string), "subject" (short string), '
+                    '"draft_message" (concise string), and "rationale" (short string).'
+                ),
+            },
+            {"role": "user", "content": json.dumps(context)},
+        ],
+    }
+
+    req = urllib_request.Request(
+        url="https://api.openai.com/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib_request.urlopen(req, timeout=8) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        parsed = json.loads(body["choices"][0]["message"]["content"])
+
+        channel = str(parsed.get("channel", "")).upper()
+        if channel not in {"EMAIL", "CALL", "LINKEDIN"}:
+            return None
+        timing = str(parsed.get("suggested_timing", "")).strip()
+        subject = str(parsed.get("subject", "")).strip()
+        draft = str(parsed.get("draft_message", "")).strip()
+        rationale = str(parsed.get("rationale", "")).strip()
+        if not (timing and subject and draft and rationale):
+            return None
+
+        return {
+            "channel": channel,
+            "suggested_timing": timing,
+            "subject": subject,
+            "draft_message": draft,
+            "rationale": rationale,
+        }
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError, URLError, TimeoutError):
+        return None
+
+
+@transaction.atomic
+def suggest_lead_follow_up(*, lead: Lead, actor=None) -> dict:
+    """Generate a tenant-safe follow-up suggestion with guarded LLM + fallback."""
+    llm_result = _try_llm_follow_up(lead)
+    if llm_result is not None:
+        result = llm_result
+        mode = "llm"
+    else:
+        result = _build_heuristic_follow_up(lead)
+        mode = "heuristic"
+
+    log_audit_event(
+        organization=lead.organization,
+        actor=actor,
+        action="lead.follow_up_suggested",
+        entity_type="lead",
+        entity_id=lead.id,
+        metadata={
+            "suggestion_mode": mode,
+            "channel": result["channel"],
+            "ai_score": lead.ai_score,
+        },
+    )
+
+    return {
+        "lead_id": lead.id,
+        "suggestion_mode": mode,
+        **result,
+    }
