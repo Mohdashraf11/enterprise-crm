@@ -173,37 +173,26 @@ def score_lead(*, lead: Lead, actor=None) -> Lead:
     )
     return lead
 
-def _try_llm_score(lead: Lead) -> tuple[int, str, str] | None:
-    """Optional structured LLM scoring hook; returns (score, band, reason) or None."""
+def _call_openai_json(
+    *,
+    model: str,
+    system_prompt: str,
+    user_payload: dict,
+    temperature: float = 0.2,
+    timeout: int = 8,
+) -> dict | None:
+    """Call OpenAI Chat Completions with JSON mode; return parsed dict or None."""
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key:
         return None
 
-    model = os.getenv("LEAD_SCORING_MODEL", "gpt-4o-mini").strip()
-    prompt = {
-        "first_name": lead.first_name,
-        "last_name": lead.last_name,
-        "company_name": lead.company_name,
-        "status": lead.status,
-        "source": lead.source,
-        "estimated_value": str(lead.estimated_value) if lead.estimated_value is not None else None,
-        "notes": lead.notes[:500],
-    }
-
     payload = {
         "model": model,
-        "temperature": 0,
+        "temperature": temperature,
         "response_format": {"type": "json_object"},
         "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Score this B2B CRM lead from 0 to 100. "
-                    'Return JSON with keys: "score" (int 0..100), '
-                    '"band" ("COLD"|"WARM"|"HOT"), and "reason" (short string).'
-                ),
-            },
-            {"role": "user", "content": json.dumps(prompt)},
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(user_payload)},
         ],
     }
 
@@ -218,20 +207,49 @@ def _try_llm_score(lead: Lead) -> tuple[int, str, str] | None:
     )
 
     try:
-        with urllib_request.urlopen(req, timeout=8) as resp:
+        with urllib_request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8"))
         content = body["choices"][0]["message"]["content"]
         parsed = json.loads(content)
-
-        raw_score = int(parsed["score"])
-        score = max(0, min(100, raw_score))
-        band = str(parsed.get("band", "")).upper()
-        if band not in Lead.ScoreBand.values:
-            band = _score_band_for(score)
-        reason = str(parsed.get("reason") or "LLM structured score").strip()
-        return score, band, reason
+        return parsed if isinstance(parsed, dict) else None
     except (KeyError, ValueError, TypeError, json.JSONDecodeError, URLError, TimeoutError):
         return None
+
+def _try_llm_score(lead: Lead) -> tuple[int, str, str] | None:
+    model = os.getenv("LEAD_SCORING_MODEL", "gpt-4o-mini").strip()
+    context = {
+        "first_name": lead.first_name,
+        "last_name": lead.last_name,
+        "company_name": lead.company_name,
+        "status": lead.status,
+        "source": lead.source,
+        "estimated_value": str(lead.estimated_value) if lead.estimated_value is not None else None,
+        "notes": (lead.notes or "")[:500],
+    }
+    parsed = _call_openai_json(
+        model=model,
+        temperature=0,
+        system_prompt=(
+            "Score this B2B CRM lead from 0 to 100. "
+            'Return JSON with keys: "score" (int 0..100), '
+            '"band" ("COLD"|"WARM"|"HOT"), and "reason" (short string).'
+        ),
+        user_payload=context,
+    )
+    if not parsed:
+        return None
+
+    try:
+        raw_score = int(parsed["score"])
+    except (KeyError, ValueError, TypeError):
+        return None
+
+    score = max(0, min(100, raw_score))
+    band = str(parsed.get("band", "")).upper()
+    if band not in Lead.ScoreBand.values:
+        band = _score_band_for(score)
+    reason = str(parsed.get("reason") or "LLM structured score").strip()
+    return score, band, reason
 
 def _build_heuristic_summary(lead: Lead) -> dict:
     full_name = f"{lead.first_name} {lead.last_name}".strip() or "Unnamed Lead"
@@ -269,10 +287,6 @@ def _build_heuristic_summary(lead: Lead) -> dict:
 
 def _try_llm_summary(lead: Lead) -> dict | None:
     """Optional structured LLM summary hook; returns dict or None."""
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        return None
-
     model = os.getenv("LEAD_SUMMARY_MODEL", os.getenv("LEAD_SCORING_MODEL", "gpt-4o-mini")).strip()
     context = {
         "name": f"{lead.first_name} {lead.last_name}".strip(),
@@ -284,55 +298,32 @@ def _try_llm_summary(lead: Lead) -> dict | None:
         "score_band": lead.score_band,
         "notes": (lead.notes or "")[:500],
     }
-
-    payload = {
-        "model": model,
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Summarize this CRM lead concisely for a sales rep. "
-                    'Return JSON with keys: "summary" (string), '
-                    '"key_points" (list of up to 3 short strings), '
-                    'and "recommended_next_action" (string).'
-                ),
-            },
-            {"role": "user", "content": json.dumps(context)},
-        ],
-    }
-
-    req = urllib_request.Request(
-        url="https://api.openai.com/v1/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
+    parsed = _call_openai_json(
+        model=model,
+        temperature=0.2,
+        system_prompt=(
+            "Summarize this CRM lead concisely for a sales rep. "
+            'Return JSON with keys: "summary" (string), '
+            '"key_points" (list of up to 3 short strings), '
+            'and "recommended_next_action" (string).'
+        ),
+        user_payload=context,
     )
-
-    try:
-        with urllib_request.urlopen(req, timeout=8) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        parsed = json.loads(body["choices"][0]["message"]["content"])
-
-        summary = str(parsed.get("summary", "")).strip()
-        next_action = str(parsed.get("recommended_next_action", "")).strip()
-        raw_points = parsed.get("key_points")
-        if not summary or not next_action or not isinstance(raw_points, list):
-            return None
-
-        key_points = [str(item).strip() for item in raw_points[:3] if str(item).strip()]
-        return {
-            "summary": summary,
-            "key_points": key_points,
-            "recommended_next_action": next_action,
-        }
-    except (KeyError, ValueError, TypeError, json.JSONDecodeError, URLError, TimeoutError):
+    if not parsed:
         return None
 
+    summary = str(parsed.get("summary", "")).strip()
+    next_action = str(parsed.get("recommended_next_action", "")).strip()
+    raw_points = parsed.get("key_points")
+    if not summary or not next_action or not isinstance(raw_points, list):
+        return None
+
+    key_points = [str(item).strip() for item in raw_points[:3] if str(item).strip()]
+    return {
+        "summary": summary,
+        "key_points": key_points,
+        "recommended_next_action": next_action,
+    }
 
 @transaction.atomic
 def summarize_lead(*, lead: Lead, actor=None) -> dict:
@@ -407,10 +398,6 @@ def _build_heuristic_follow_up(lead: Lead) -> dict:
 
 def _try_llm_follow_up(lead: Lead) -> dict | None:
     """Optional structured LLM follow-up hook; returns dict or None."""
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        return None
-
     model = os.getenv("LEAD_FOLLOWUP_MODEL", os.getenv("LEAD_SCORING_MODEL", "gpt-4o-mini")).strip()
     context = {
         "name": f"{lead.first_name} {lead.last_name}".strip(),
@@ -422,59 +409,37 @@ def _try_llm_follow_up(lead: Lead) -> dict | None:
         "score_band": lead.score_band,
         "notes": (lead.notes or "")[:500],
     }
-
-    payload = {
-        "model": model,
-        "temperature": 0.3,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Suggest the next sales follow-up for this CRM lead. "
-                    'Return JSON with keys: "channel" ("EMAIL"|"CALL"|"LINKEDIN"), '
-                    '"suggested_timing" (short string), "subject" (short string), '
-                    '"draft_message" (concise string), and "rationale" (short string).'
-                ),
-            },
-            {"role": "user", "content": json.dumps(context)},
-        ],
-    }
-
-    req = urllib_request.Request(
-        url="https://api.openai.com/v1/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
+    parsed = _call_openai_json(
+        model=model,
+        temperature=0.3,
+        system_prompt=(
+            "Suggest the next sales follow-up for this CRM lead. "
+            'Return JSON with keys: "channel" ("EMAIL"|"CALL"|"LINKEDIN"), '
+            '"suggested_timing" (short string), "subject" (short string), '
+            '"draft_message" (concise string), and "rationale" (short string).'
+        ),
+        user_payload=context,
     )
-
-    try:
-        with urllib_request.urlopen(req, timeout=8) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        parsed = json.loads(body["choices"][0]["message"]["content"])
-
-        channel = str(parsed.get("channel", "")).upper()
-        if channel not in {"EMAIL", "CALL", "LINKEDIN"}:
-            return None
-        timing = str(parsed.get("suggested_timing", "")).strip()
-        subject = str(parsed.get("subject", "")).strip()
-        draft = str(parsed.get("draft_message", "")).strip()
-        rationale = str(parsed.get("rationale", "")).strip()
-        if not (timing and subject and draft and rationale):
-            return None
-
-        return {
-            "channel": channel,
-            "suggested_timing": timing,
-            "subject": subject,
-            "draft_message": draft,
-            "rationale": rationale,
-        }
-    except (KeyError, ValueError, TypeError, json.JSONDecodeError, URLError, TimeoutError):
+    if not parsed:
         return None
+
+    channel = str(parsed.get("channel", "")).upper()
+    if channel not in {"EMAIL", "CALL", "LINKEDIN"}:
+        return None
+    timing = str(parsed.get("suggested_timing", "")).strip()
+    subject = str(parsed.get("subject", "")).strip()
+    draft = str(parsed.get("draft_message", "")).strip()
+    rationale = str(parsed.get("rationale", "")).strip()
+    if not (timing and subject and draft and rationale):
+        return None
+
+    return {
+        "channel": channel,
+        "suggested_timing": timing,
+        "subject": subject,
+        "draft_message": draft,
+        "rationale": rationale,
+    }
 
 
 @transaction.atomic
