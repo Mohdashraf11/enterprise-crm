@@ -1,6 +1,9 @@
 import uuid
+
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
+
 from apps.contacts.models import Contact
 from apps.deals.models import Deal
 from apps.leads.models import Lead
@@ -87,7 +90,23 @@ class Activity(models.Model):
                 fields=["organization", "assigned_to"],
                 name="idx_act_org_assignee",
             ),
+            models.Index(
+                fields=["organization", "lead", "created_at"],
+                name="idx_act_org_lead_created",
+            ),
         ]
 
+    def clean(self) -> None:
+        errors: dict[str, str] = {}
+        if self.lead_id and self.lead.organization_id != self.organization_id:
+            errors["lead"] = "Lead must belong to the same organization."
+        if self.contact_id and self.contact.organization_id != self.organization_id:
+            errors["contact"] = "Contact must belong to the same organization."
+        if self.deal_id and self.deal.organization_id != self.organization_id:
+            errors["deal"] = "Deal must belong to the same organization."
+        if errors:
+            raise ValidationError(errors)
+
     def __str__(self) -> str:
-        return f"[{self.activity_type}] {self.subject} ({self.organization.name})"
+        org_label = getattr(self.organization, "name", None) or str(self.organization_id)
+        return f"[{self.activity_type}] {self.subject} ({org_label})"
