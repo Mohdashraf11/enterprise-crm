@@ -102,6 +102,11 @@ SPECTACULAR_SETTINGS = {
     "DESCRIPTION": "Production-grade multi-tenant CRM backend with RBAC and AI intelligence.",
     "VERSION": "1.0.0",
     "SERVE_INCLUDE_SCHEMA": False,
+    "ENUM_NAME_OVERRIDES": {
+        "LeadStatusEnum": "apps.leads.models.Lead.Status",
+        "OutboundEmailStatusEnum": "apps.emails.models.OutboundEmail.Status",
+        "SummaryModeEnum": ["llm", "heuristic"],
+    },
 }
 
 # Database Configuration (PostgreSQL)

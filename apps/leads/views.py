@@ -135,8 +135,9 @@ class LeadScoreAPIView(APIView):
     """Trigger AI/deterministic lead scoring for a tenant-isolated lead."""
 
     permission_classes = [IsOrganizationMember]
+    serializer_class = LeadSerializer
 
-    @extend_schema(parameters=[ORG_HEADER], responses={200: LeadSerializer})
+    @extend_schema(parameters=[ORG_HEADER], request=None, responses={200: LeadSerializer})
     def post(self, request: Request, lead_id) -> Response:
         lead = get_object_or_404(
             Lead.objects.select_related("assigned_to", "created_by"),
@@ -151,8 +152,9 @@ class LeadSummaryAPIView(APIView):
     """Generate an AI/deterministic summary for a tenant-isolated lead."""
 
     permission_classes = [IsOrganizationMember]
+    serializer_class = LeadSummarySerializer
 
-    @extend_schema(parameters=[ORG_HEADER], responses={200: LeadSummarySerializer})
+    @extend_schema(parameters=[ORG_HEADER], request=None, responses={200: LeadSummarySerializer})
     def post(self, request: Request, lead_id) -> Response:
         lead = get_object_or_404(
             Lead.objects.select_related("assigned_to", "created_by"),
@@ -167,8 +169,9 @@ class LeadFollowUpAPIView(APIView):
     """Generate an AI/deterministic follow-up suggestion for a tenant-isolated lead."""
 
     permission_classes = [IsOrganizationMember]
+    serializer_class = LeadFollowUpSerializer
 
-    @extend_schema(parameters=[ORG_HEADER], responses={200: LeadFollowUpSerializer})
+    @extend_schema(parameters=[ORG_HEADER], request=None, responses={200: LeadFollowUpSerializer})
     def post(self, request: Request, lead_id) -> Response:
         lead = get_object_or_404(
             Lead.objects.select_related("assigned_to", "created_by"),

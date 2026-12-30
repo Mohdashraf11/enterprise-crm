@@ -2,6 +2,21 @@ from decimal import Decimal
 from rest_framework import serializers
 from apps.leads.models import Lead
 
+from django.db import models
+
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema_field
+
+
+class AIMode(models.TextChoices):
+    LLM = "llm", "LLM"
+    HEURISTIC = "heuristic", "Heuristic"
+
+
+AI_MODE_SCHEMA = {
+    "type": "string",
+    "enum": [AIMode.LLM, AIMode.HEURISTIC],
+}
 
 class LeadSerializer(serializers.ModelSerializer):
     """Read-only serializer for returning Lead data to clients."""
@@ -61,16 +76,28 @@ class LeadUpdateSerializer(LeadCreateSerializer):
 
 class LeadSummarySerializer(serializers.Serializer):
     lead_id = serializers.UUIDField(read_only=True)
-    summary_mode = serializers.ChoiceField(choices=["llm", "heuristic"], read_only=True)
+    summary_mode = serializers.SerializerMethodField()
     summary = serializers.CharField(read_only=True)
     key_points = serializers.ListField(child=serializers.CharField(), read_only=True)
     recommended_next_action = serializers.CharField(read_only=True)
 
+    @extend_schema_field(AI_MODE_SCHEMA)
+    def get_summary_mode(self, obj) -> str:
+        if isinstance(obj, dict):
+            return obj.get("summary_mode", AIMode.HEURISTIC)
+        return getattr(obj, "summary_mode", AIMode.HEURISTIC)
+
 class LeadFollowUpSerializer(serializers.Serializer):
     lead_id = serializers.UUIDField(read_only=True)
-    suggestion_mode = serializers.ChoiceField(choices=["llm", "heuristic"], read_only=True)
+    suggestion_mode = serializers.SerializerMethodField()
     channel = serializers.ChoiceField(choices=["EMAIL", "CALL", "LINKEDIN"], read_only=True)
     suggested_timing = serializers.CharField(read_only=True)
     subject = serializers.CharField(read_only=True)
     draft_message = serializers.CharField(read_only=True)
     rationale = serializers.CharField(read_only=True)
+
+    @extend_schema_field(AI_MODE_SCHEMA)
+    def get_suggestion_mode(self, obj) -> str:
+        if isinstance(obj, dict):
+            return obj.get("suggestion_mode", AIMode.HEURISTIC)
+        return getattr(obj, "suggestion_mode", AIMode.HEURISTIC)
